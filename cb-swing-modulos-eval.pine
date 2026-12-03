@@ -1,0 +1,495 @@
+//@version=6
+// CB Swing Modulos Eval (A-E)
+// Evaluacion aislada de regimen, ruptura/retesteo, triada, proxy MACD y gestion.
+// No sustituye a las estrategias CB Swing Pro.
+// HTF 4H, 1D y 15m: expresion [1], barmerge.gaps_off y barmerge.lookahead_on (vela cerrada).
+// Pivotes: solo se registran cuando ta.pivothigh / ta.pivotlow ya confirmaron.
+// Este archivo no trae resultados de backtest. Compilarlo en TradingView antes de usarlo.
+// Uso educativo. No es asesoria financiera.
+
+strategy("CB Swing Modulos Eval (A-E)", shorttitle="CB ModEval", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, commission_type=strategy.commission.percent, commission_value=0.10, slippage=3, pyramiding=0, calc_on_every_tick=false, process_orders_on_close=false)
+
+// -----------------------------------------------------------------------------
+// Inputs
+// -----------------------------------------------------------------------------
+string gDir = "Direccion"
+string gA = "Modulo A - Regimen"
+string gB = "Modulo B - Ruptura y retesteo"
+string gC = "Modulo C - Triada"
+// PROXY DECLARADO (MACD 12/26/9). NO es InsaneScalp (sus periodos, formula y colores no son publicos).
+string gD = "PROXY DECLARADO (MACD 12/26/9). NO es InsaneScalp (sus periodos, formula y colores no son publicos)."
+string gE = "Modulo E - Gestion SL/TP"
+string gV = "Visual"
+
+allow_long = input.bool(true, "Permitir long", group=gDir, tooltip="Activo por defecto.")
+allow_short = input.bool(false, "Permitir short", group=gDir, tooltip="Apagado por defecto. Activar solo para pruebas.")
+
+modA_enable = input.bool(true, "Activar modulo A", group=gA)
+modA_adx_len = input.int(14, "ADX longitud", minval=1, maxval=100, group=gA)
+modA_adx_min = input.float(18.0, "ADX minimo", minval=0.0, maxval=100.0, step=0.5, group=gA)
+modA_gap_fast_len = input.int(20, "MA rapida", minval=1, maxval=500, group=gA)
+modA_gap_slow_len = input.int(50, "MA lenta", minval=1, maxval=500, group=gA)
+modA_ma_type = input.string("EMA", "Tipo de MA del gap", options=["EMA", "SMA"], group=gA)
+modA_min_sep_atr = input.float(0.5, "Separacion minima (ATR)", minval=0.0, maxval=10.0, step=0.1, group=gA, tooltip="0 desactiva el filtro de separacion.")
+modA_block_between_mas = input.bool(false, "Bloquear entre EMA50 y EMA200", group=gA, tooltip="Si se activa, no opera cuando el cierre esta entre EMA50 y EMA200.")
+modA_use_htf_4h_ema200 = input.bool(true, "Sesgo 4H EMA200", group=gA, tooltip="Long: cierre 4H cerrado > EMA200 4H. Short simetrico.")
+modA_use_htf_1d_bias = input.bool(false, "Sesgo 1D EMA200", group=gA, tooltip="Long: cierre 1D cerrado > EMA200 1D. Short simetrico.")
+
+modB_enable = input.bool(true, "Activar modulo B", group=gB)
+modB_pivot_left = input.int(5, "Pivote izquierda", minval=1, maxval=50, group=gB)
+modB_pivot_right = input.int(3, "Pivote derecha", minval=1, maxval=50, group=gB)
+modB_vol_len = input.int(20, "Volumen SMA", minval=1, maxval=200, group=gB)
+modB_vol_mult = input.float(1.2, "Volumen multiplicador", minval=0.0, maxval=10.0, step=0.1, group=gB)
+modB_require_body_close = input.bool(true, "Exigir cierre (no solo mecha)", group=gB, tooltip="true: el cierre rompe el ultimo pivote confirmado. false: permite mecha high/low.")
+modB_entry_mode = input.string("retest", "Modo de entrada", options=["retest", "breakout"], group=gB)
+modB_retest_tol_atr = input.float(0.25, "Tolerancia retesteo (ATR)", minval=0.0, maxval=5.0, step=0.05, group=gB)
+modB_retest_max_bars = input.int(10, "Barras maximas de retesteo", minval=1, maxval=100, group=gB)
+modB_retest_confirm = input.bool(true, "Confirmar reaccion en el retesteo", group=gB, tooltip="Exige toque dentro de la tolerancia ATR y cierre a favor del nivel.")
+
+modC_req_structure = input.bool(true, "Exigir estructura", group=gC)
+modC_req_volume = input.bool(true, "Exigir volumen", group=gC, tooltip="Usa la SMA y el multiplicador del modulo B. Por defecto la ruptura debe ir con volumen.")
+modC_req_price_action = input.bool(true, "Exigir accion del precio", group=gC, tooltip="Long: cierre > apertura. Short: cierre < apertura.")
+modC_body_ratio_min = input.float(0.0, "Cuerpo minimo / rango", minval=0.0, maxval=1.0, step=0.05, group=gC, tooltip="0 lo apaga. Si es mayor, exige abs(close-open)/max(high-low, mintick).")
+
+// PROXY DECLARADO (MACD 12/26/9). NO es InsaneScalp (sus periodos, formula y colores no son publicos).
+modD_enable = input.bool(false, "Activar filtro proxy", group=gD, tooltip="Filtro opcional. Nunca abre una entrada por si solo.")
+modD_tf = input.timeframe("15", "Temporalidad del proxy", group=gD)
+modD_fast = input.int(12, "Rapida", minval=1, maxval=100, group=gD)
+modD_slow = input.int(26, "Lenta", minval=1, maxval=200, group=gD)
+modD_signal = input.int(9, "Senal", minval=1, maxval=100, group=gD)
+modD_block_bars_on_cross = input.int(4, "Barras de bloqueo tras cruce contrario", minval=0, maxval=50, group=gD, tooltip="Tras un cruce contrario en la temporalidad del proxy, bloquea ese lado durante N velas del grafico.")
+modD_require_zero_side = input.bool(false, "Exigir lado de cero", group=gD, tooltip="Long: linea MACD > 0. Short: linea MACD < 0. No dispara entradas.")
+
+modE_sl_mode = input.string("atr", "Modo de SL", options=["atr", "structural", "fibo_golden"], group=gE)
+modE_atr_sl_mult = input.float(1.5, "SL ATR multiplicador", minval=0.1, maxval=20.0, step=0.1, group=gE)
+modE_sl_buffer_atr = input.float(0.20, "Buffer SL (ATR)", minval=0.0, maxval=5.0, step=0.05, group=gE)
+modE_min_rr = input.float(2.0, "R:R minimo", minval=0.0, maxval=20.0, step=0.1, group=gE, tooltip="Descarta la entrada si el R:R efectivo hasta TP1 es menor.")
+modE_min_net_pct = input.float(0.25, "Recorrido minimo a TP1 (%)", minval=0.0, maxval=20.0, step=0.05, group=gE, tooltip="Descarta la entrada si el recorrido porcentual hasta TP1 es menor.")
+modE_tp1_r = input.float(2.0, "TP1 (R)", minval=0.1, maxval=20.0, step=0.1, group=gE)
+modE_tp1_qty_pct = input.float(50.0, "TP1 cantidad (%)", minval=1.0, maxval=99.0, step=1.0, group=gE)
+modE_tp2_r = input.float(3.0, "TP2 (R)", minval=0.2, maxval=30.0, step=0.1, group=gE)
+modE_be_mode = input.string("tp1_to_02r", "Breakeven tras TP1", options=["none", "tp1_to_entry", "tp1_to_02r"], group=gE, tooltip="none: sin movimiento. tp1_to_entry: stop a 0R. tp1_to_02r: stop a +0.2R.")
+modE_anchor_signal_close = input.bool(true, "Anclar al cierre de la senal", group=gE, tooltip="true: SL, TP y BE quedan fijados al cierre de la vela de senal y strategy.exit se envia en esa misma evaluacion. false: igual hay proteccion inmediata, y al fill se recalcula una vez; si ya no cumple R:R o % se cierra.")
+
+show_levels = input.bool(true, "Mostrar niveles", group=gV)
+show_signals = input.bool(true, "Mostrar senales", group=gV)
+show_table = input.bool(true, "Mostrar tabla", group=gV)
+
+// -----------------------------------------------------------------------------
+// Plan de SL / TP. No llama a ta.* ni a strategy.*.
+// ATR: distancia = ATR * mult + ATR * buffer.
+// Estructural: pivote contrario confirmado, menos/mas el buffer.
+// Fibo golden: mas alla del retroceso 0.618 del impulso pivote -> cierre de senal.
+// -----------------------------------------------------------------------------
+f_plan(isLong, refPx, atrVal, swingLow, swingHigh) =>
+    float sl = na
+    float tp1 = na
+    float tp2 = na
+    float risk = na
+    bool ok = false
+    float tick = syminfo.mintick
+    float buf = not na(atrVal) and atrVal > 0.0 ? atrVal * modE_sl_buffer_atr : na
+    bool priceOk = not na(refPx) and refPx > 0.0 and not na(buf) and tick > 0.0
+    if priceOk
+        if modE_sl_mode == "atr"
+            float dist = atrVal * modE_atr_sl_mult + buf
+            sl := isLong ? refPx - dist : refPx + dist
+        else if modE_sl_mode == "structural"
+            float anchor = isLong ? swingLow : swingHigh
+            bool anchorOk = not na(anchor) and (isLong ? anchor < refPx : anchor > refPx)
+            if anchorOk
+                sl := isLong ? anchor - buf : anchor + buf
+        else if modE_sl_mode == "fibo_golden"
+            if isLong and not na(swingLow) and swingLow < refPx
+                float swingL = refPx - swingLow
+                sl := refPx - swingL * 0.618 - buf
+            if not isLong and not na(swingHigh) and swingHigh > refPx
+                float swingS = swingHigh - refPx
+                sl := refPx + swingS * 0.618 + buf
+        if not na(sl)
+            sl := math.round(sl / tick) * tick
+        bool sideOk = not na(sl) and (isLong ? sl <= refPx - tick : sl >= refPx + tick)
+        if sideOk
+            risk := math.abs(refPx - sl)
+            if risk > tick and modE_tp1_r > 0.0 and modE_tp2_r > modE_tp1_r
+                tp1 := isLong ? refPx + risk * modE_tp1_r : refPx - risk * modE_tp1_r
+                tp2 := isLong ? refPx + risk * modE_tp2_r : refPx - risk * modE_tp2_r
+                tp1 := math.round(tp1 / tick) * tick
+                tp2 := math.round(tp2 / tick) * tick
+                float reward = isLong ? tp1 - refPx : refPx - tp1
+                float netPct = reward > 0.0 ? reward / refPx * 100.0 : 0.0
+                float rr = reward > 0.0 and risk > 0.0 ? reward / risk : 0.0
+                bool geom = isLong ? (tp1 >= refPx + tick and tp2 >= tp1 + tick) : (tp1 <= refPx - tick and tp2 <= tp1 - tick)
+                ok := geom and netPct >= modE_min_net_pct and rr >= modE_min_rr
+    [ok, sl, tp1, tp2, risk]
+
+// Componentes [1]: vela ya cerrada de la temporalidad pedida.
+f_macd_closed(fastLen, slowLen, sigLen) =>
+    [macdLine, sigLine, histLine] = ta.macd(close, fastLen, slowLen, sigLen)
+    [macdLine[1], sigLine[1], histLine[1]]
+
+// -----------------------------------------------------------------------------
+// Indicadores de grafico. Las llamadas ta.* van en ambito global.
+// -----------------------------------------------------------------------------
+float atr = ta.atr(14)
+float emaFast = ta.ema(close, modA_gap_fast_len)
+float smaFast = ta.sma(close, modA_gap_fast_len)
+float emaSlow = ta.ema(close, modA_gap_slow_len)
+float smaSlow = ta.sma(close, modA_gap_slow_len)
+float fastMa = modA_ma_type == "SMA" ? smaFast : emaFast
+float slowMa = modA_ma_type == "SMA" ? smaSlow : emaSlow
+float ema50 = ta.ema(close, 50)
+float ema200 = ta.ema(close, 200)
+[diPlus, diMinus, adx] = ta.dmi(modA_adx_len, modA_adx_len)
+float volSma = ta.sma(volume, modB_vol_len)
+bool volOk = not na(volSma) and volume >= volSma * modB_vol_mult
+
+// Vela superior cerrada. No se lee la vela HTF en formacion.
+[close4, ema4] = request.security(syminfo.tickerid, "240", [close[1], ta.ema(close, 200)[1]], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+[closeD, emaD] = request.security(syminfo.tickerid, "D", [close[1], ta.ema(close, 200)[1]], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+// f_macd_closed devuelve macd[1], senal[1] e histograma[1] (vela ya cerrada).
+[dMacd, dSig, dHist] = request.security(syminfo.tickerid, modD_tf, f_macd_closed(modD_fast, modD_slow, modD_signal), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+
+bool bearCross = ta.crossunder(dMacd, dSig)
+bool bullCross = ta.crossover(dMacd, dSig)
+
+// -----------------------------------------------------------------------------
+// Modulo A
+// -----------------------------------------------------------------------------
+bool adxOk = not na(adx) and adx >= modA_adx_min
+bool masOk = not na(fastMa) and not na(slowMa)
+bool sepOk = modA_min_sep_atr <= 0.0 or (not na(atr) and atr > 0.0 and masOk and math.abs(fastMa - slowMa) >= modA_min_sep_atr * atr)
+bool trendLong = masOk and fastMa > slowMa and adxOk and sepOk
+bool trendShort = masOk and fastMa < slowMa and adxOk and sepOk
+bool emasOk = not na(ema50) and not na(ema200)
+float emaHi = emasOk ? math.max(ema50, ema200) : na
+float emaLo = emasOk ? math.min(ema50, ema200) : na
+bool betweenMas = emasOk and close < emaHi and close > emaLo
+bool betweenBlock = modA_block_between_mas and (not emasOk or betweenMas)
+bool htf4Long = not modA_use_htf_4h_ema200 or (not na(close4) and not na(ema4) and close4 > ema4)
+bool htf4Short = not modA_use_htf_4h_ema200 or (not na(close4) and not na(ema4) and close4 < ema4)
+bool htfDLong = not modA_use_htf_1d_bias or (not na(closeD) and not na(emaD) and closeD > emaD)
+bool htfDShort = not modA_use_htf_1d_bias or (not na(closeD) and not na(emaD) and closeD < emaD)
+bool aLong = not modA_enable or (trendLong and not betweenBlock and htf4Long and htfDLong)
+bool aShort = not modA_enable or (trendShort and not betweenBlock and htf4Short and htfDShort)
+string diTxt = not na(diPlus) and not na(diMinus) ? (diPlus >= diMinus ? "DI+" : "DI-") : "DI"
+
+// -----------------------------------------------------------------------------
+// Modulo B - pivote solo al confirmar; un id por pivote, se consume una vez.
+// -----------------------------------------------------------------------------
+float ph = ta.pivothigh(high, modB_pivot_left, modB_pivot_right)
+float pl = ta.pivotlow(low, modB_pivot_left, modB_pivot_right)
+
+var float lastPH = na
+var float lastPL = na
+var int phId = -1
+var int plId = -1
+var int usedPhId = -1
+var int usedPlId = -1
+var bool pendLong = false
+var float pendLongLvl = na
+var int pendLongBar = -1
+var bool pendLongVol = false
+var bool pendShort = false
+var float pendShortLvl = na
+var int pendShortBar = -1
+var bool pendShortVol = false
+
+if not na(ph)
+    lastPH := ph
+    phId += 1
+if not na(pl)
+    lastPL := pl
+    plId += 1
+
+// SL estructural y fibo usan el pivote ya guardado (confirmado), no uno futuro.
+[okL, slL, tp1L, tp2L, riskL] = f_plan(true, close, atr, lastPL, lastPH)
+[okS, slS, tp1S, tp2S, riskS] = f_plan(false, close, atr, lastPL, lastPH)
+
+if not modB_enable
+    pendLong := false
+    pendShort := false
+
+bool longBreak = false
+bool shortBreak = false
+bool longRetest = false
+bool shortRetest = false
+bool longEvtVol = false
+bool shortEvtVol = false
+float tol = not na(atr) and atr > 0.0 ? atr * modB_retest_tol_atr : na
+
+if modB_enable and pendLong and pendLongBar >= 0 and not na(pendLongLvl) and not na(tol)
+    int ageL = bar_index - pendLongBar
+    // Cierre al otro lado de la tolerancia: el nivel dejo de sostener el retesteo.
+    bool lostL = close < pendLongLvl - tol
+    if ageL > modB_retest_max_bars or lostL
+        pendLong := false
+    else if ageL >= 1
+        bool touchedL = low <= pendLongLvl + tol and high >= pendLongLvl - tol
+        bool reactL = close > pendLongLvl
+        if touchedL and (not modB_retest_confirm or reactL)
+            longRetest := true
+            longEvtVol := pendLongVol
+
+if modB_enable and pendShort and pendShortBar >= 0 and not na(pendShortLvl) and not na(tol)
+    int ageS = bar_index - pendShortBar
+    bool lostS = close > pendShortLvl + tol
+    if ageS > modB_retest_max_bars or lostS
+        pendShort := false
+    else if ageS >= 1
+        bool touchedS = high >= pendShortLvl - tol and low <= pendShortLvl + tol
+        bool reactS = close < pendShortLvl
+        if touchedS and (not modB_retest_confirm or reactS)
+            shortRetest := true
+            shortEvtVol := pendShortVol
+
+bool bookFlat = strategy.position_size == 0 and strategy.opentrades == 0
+
+if modB_enable and phId >= 0 and phId != usedPhId and not na(lastPH) and not longRetest
+    bool pierceL = modB_require_body_close ? close > lastPH : high > lastPH
+    if pierceL
+        usedPhId := phId
+        bool armL = (volOk or not modC_req_volume) and bookFlat and allow_long
+        if armL and modB_entry_mode == "breakout"
+            longBreak := true
+            longEvtVol := volOk
+            pendLong := false
+        else if armL and modB_entry_mode == "retest"
+            pendLong := true
+            pendLongLvl := lastPH
+            pendLongBar := bar_index
+            pendLongVol := volOk
+
+if modB_enable and plId >= 0 and plId != usedPlId and not na(lastPL) and not shortRetest
+    bool pierceS = modB_require_body_close ? close < lastPL : low < lastPL
+    if pierceS
+        usedPlId := plId
+        bool armS = (volOk or not modC_req_volume) and bookFlat and allow_short
+        if armS and modB_entry_mode == "breakout"
+            shortBreak := true
+            shortEvtVol := volOk
+            pendShort := false
+        else if armS and modB_entry_mode == "retest"
+            pendShort := true
+            pendShortLvl := lastPL
+            pendShortBar := bar_index
+            pendShortVol := volOk
+
+// -----------------------------------------------------------------------------
+// Modulo C - conjuncion AND. El unico disparador es el evento del modulo B.
+// Estructura: hay un swing confirmado debajo (long) o encima (short) del cierre.
+// -----------------------------------------------------------------------------
+float span = high - low
+float bodyRange = span > 0.0 ? span : (syminfo.mintick > 0.0 ? syminfo.mintick : 1.0)
+float bodyRatio = math.abs(close - open) / bodyRange
+bool ratioOk = modC_body_ratio_min <= 0.0 or bodyRatio >= modC_body_ratio_min
+bool paLong = close > open
+bool paShort = close < open
+bool longEvt = longBreak or longRetest
+bool shortEvt = shortBreak or shortRetest
+bool structLong = not na(lastPL) and lastPL < close
+bool structShort = not na(lastPH) and lastPH > close
+bool cLongOk = longEvt and (not modC_req_structure or structLong) and (not modC_req_volume or longEvtVol) and (not modC_req_price_action or paLong) and ratioOk
+bool cShortOk = shortEvt and (not modC_req_structure or structShort) and (not modC_req_volume or shortEvtVol) and (not modC_req_price_action or paShort) and ratioOk
+
+// -----------------------------------------------------------------------------
+// Modulo D - solo bloquea. No llama a strategy.entry.
+// -----------------------------------------------------------------------------
+var int longBlock = 0
+var int shortBlock = 0
+bool dReady = modD_slow > modD_fast and not na(dMacd) and not na(dSig)
+bool dLongBlock = false
+bool dShortBlock = false
+if not modD_enable
+    longBlock := 0
+    shortBlock := 0
+else
+    if bearCross
+        longBlock := modD_block_bars_on_cross
+    else if longBlock > 0
+        longBlock -= 1
+    if bullCross
+        shortBlock := modD_block_bars_on_cross
+    else if shortBlock > 0
+        shortBlock -= 1
+    bool zeroLongBad = modD_require_zero_side and not (dMacd > 0.0)
+    bool zeroShortBad = modD_require_zero_side and not (dMacd < 0.0)
+    dLongBlock := longBlock > 0 or not dReady or zeroLongBad
+    dShortBlock := shortBlock > 0 or not dReady or zeroShortBad
+
+// -----------------------------------------------------------------------------
+// Estado de la operacion y entradas
+// -----------------------------------------------------------------------------
+var int seenClosed = 0
+var bool tp1Done = false
+var int trDir = 0
+var float trEntry = na
+var float trSl = na
+var float trTp1 = na
+var float trTp2 = na
+var float trRisk = na
+var float trAtr = na
+var float trSwingLow = na
+var float trSwingHigh = na
+var bool beMoved = false
+var bool fillAdj = false
+
+if strategy.closedtrades > seenClosed
+    for t = seenClosed to strategy.closedtrades - 1
+        xid = strategy.closedtrades.exit_id(t)
+        if xid == "L-TP1" or xid == "S-TP1"
+            tp1Done := true
+    seenClosed := strategy.closedtrades
+
+bool sigLong = modB_enable and allow_long and aLong and cLongOk and not dLongBlock and okL and bookFlat and barstate.isconfirmed
+bool sigShort = modB_enable and allow_short and aShort and cShortOk and not dShortBlock and okS and bookFlat and barstate.isconfirmed and not sigLong
+
+if sigLong
+    pendLong := false
+    pendShort := false
+    trDir := 1
+    trEntry := close
+    trSl := slL
+    trTp1 := tp1L
+    trTp2 := tp2L
+    trRisk := riskL
+    trAtr := atr
+    trSwingLow := lastPL
+    trSwingHigh := lastPH
+    beMoved := false
+    fillAdj := modE_anchor_signal_close
+    tp1Done := false
+    strategy.entry("L", strategy.long, comment="L")
+
+if sigShort
+    pendLong := false
+    pendShort := false
+    trDir := -1
+    trEntry := close
+    trSl := slS
+    trTp1 := tp1S
+    trTp2 := tp2S
+    trRisk := riskS
+    trAtr := atr
+    trSwingLow := lastPL
+    trSwingHigh := lastPH
+    beMoved := false
+    fillAdj := modE_anchor_signal_close
+    tp1Done := false
+    strategy.entry("S", strategy.short, comment="S")
+
+bool inLong = strategy.position_size > 0
+bool inShort = strategy.position_size < 0
+bool openedNow = (inLong or inShort) and strategy.position_size[1] == 0
+
+float refRe = (inLong or inShort) and not na(strategy.position_avg_price) ? strategy.position_avg_price : close
+float atrRe = not na(trAtr) ? trAtr : atr
+float loRe = not na(trSwingLow) ? trSwingLow : lastPL
+float hiRe = not na(trSwingHigh) ? trSwingHigh : lastPH
+bool sideRe = not inShort
+[okRe, slRe, tp1Re, tp2Re, riskRe] = f_plan(sideRe, refRe, atrRe, loRe, hiRe)
+
+if openedNow and not modE_anchor_signal_close and not fillAdj
+    fillAdj := true
+    bool replanOk = okRe and not na(slRe) and not na(tp1Re) and not na(tp2Re) and not na(riskRe)
+    if replanOk
+        trEntry := refRe
+        trSl := slRe
+        trTp1 := tp1Re
+        trTp2 := tp2Re
+        trRisk := riskRe
+    else
+        strategy.close(inLong ? "L" : "S", comment="RR")
+        trDir := 0
+
+int dirNow = inLong ? 1 : inShort ? -1 : 0
+if (inLong or inShort) and tp1Done and not beMoved and modE_be_mode != "none" and not na(trEntry) and not na(trRisk) and trRisk > 0.0 and not na(trSl) and not na(trTp2) and dirNow != 0
+    float bePx = na
+    if modE_be_mode == "tp1_to_entry"
+        bePx := trEntry
+    else if modE_be_mode == "tp1_to_02r"
+        bePx := dirNow == 1 ? trEntry + trRisk * 0.2 : trEntry - trRisk * 0.2
+    if syminfo.mintick > 0.0 and not na(bePx)
+        bePx := math.round(bePx / syminfo.mintick) * syminfo.mintick
+    bool tighten = dirNow == 1 ? (not na(bePx) and bePx > trSl and bePx < trTp2) : (not na(bePx) and bePx < trSl and bePx > trTp2)
+    if tighten
+        trSl := bePx
+    beMoved := true
+
+// El stop viaja en la salida del resto para cubrir la posicion completa desde la evaluacion de entrada.
+// TP1 solo tiene limite; no comparte el stop, asi no deja una parte sin proteccion ni la cierra dos veces.
+bool protectLong = (sigLong or inLong) and trDir == 1 and not na(trSl) and not na(trTp1) and not na(trTp2)
+bool protectShort = (sigShort or inShort) and trDir == -1 and not na(trSl) and not na(trTp1) and not na(trTp2)
+if protectLong
+    if not tp1Done
+        strategy.exit("L-TP1", from_entry="L", qty_percent=modE_tp1_qty_pct, limit=trTp1, comment="TP1")
+    strategy.exit("L-TP2", from_entry="L", limit=trTp2, stop=trSl, comment="TP2")
+if protectShort
+    if not tp1Done
+        strategy.exit("S-TP1", from_entry="S", qty_percent=modE_tp1_qty_pct, limit=trTp1, comment="TP1")
+    strategy.exit("S-TP2", from_entry="S", limit=trTp2, stop=trSl, comment="TP2")
+
+if strategy.position_size == 0 and strategy.opentrades == 0 and not sigLong and not sigShort
+    trDir := 0
+    beMoved := false
+    fillAdj := false
+    tp1Done := false
+    trEntry := na
+    trSl := na
+    trTp1 := na
+    trTp2 := na
+    trRisk := na
+    trAtr := na
+    trSwingLow := na
+    trSwingHigh := na
+
+// -----------------------------------------------------------------------------
+// Visual
+// -----------------------------------------------------------------------------
+plot(show_levels ? ph : na, "Pivot high", style=plot.style_cross, color=color.new(color.orange, 0), linewidth=2)
+plot(show_levels ? pl : na, "Pivot low", style=plot.style_cross, color=color.new(color.blue, 0), linewidth=2)
+plot(show_levels and pendLong and not na(pendLongLvl) ? pendLongLvl : na, "Retest long", style=plot.style_linebr, color=color.new(color.teal, 0), linewidth=1)
+plot(show_levels and pendShort and not na(pendShortLvl) ? pendShortLvl : na, "Retest short", style=plot.style_linebr, color=color.new(color.red, 0), linewidth=1)
+bool showTrade = show_levels and trDir != 0 and not na(trSl)
+plot(showTrade ? trEntry : na, "Ancla", style=plot.style_linebr, color=color.new(color.white, 0), linewidth=1)
+plot(showTrade ? trSl : na, "SL", style=plot.style_linebr, color=color.new(color.red, 0), linewidth=2)
+plot(showTrade ? trTp1 : na, "TP1", style=plot.style_linebr, color=color.new(color.teal, 0), linewidth=1)
+plot(showTrade ? trTp2 : na, "TP2", style=plot.style_linebr, color=color.new(color.green, 0), linewidth=1)
+plotshape(show_signals and sigLong, title="Senal long", style=shape.triangleup, location=location.belowbar, color=color.teal, size=size.tiny, text="L")
+plotshape(show_signals and sigShort, title="Senal short", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny, text="S")
+
+var table panel = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 15), border_width=1, border_color=color.gray)
+
+f_cell(col, row, txt, bg) =>
+    table.cell(panel, col, row, txt, text_color=color.white, bgcolor=bg, text_size=size.small)
+
+if barstate.islast
+    if not show_table
+        table.clear(panel, 0, 0, 1, 5)
+    else
+        string posTxt = inLong or trDir == 1 and sigLong ? "LONG" : inShort or trDir == -1 and sigShort ? "SHORT" : "FLAT"
+        string aTxt = not modA_enable ? "OFF" : betweenBlock ? "BLOQ" : aLong and not aShort ? "TEND L" : aShort and not aLong ? "TEND S" : aLong and aShort ? "AMBOS" : "RANGO"
+        string adxTxt = na(adx) ? "ADX -" : "ADX " + str.tostring(adx, "#.0")
+        string bTxt = not modB_enable ? "OFF" : modB_entry_mode == "retest" ? "RETEST" : "BREAK"
+        string pendTxt = pendLong and pendShort ? "PEND L+S" : pendLong ? "PEND L" : pendShort ? "PEND S" : "SIN PEND"
+        string cTxt = (longEvt and cLongOk) or (shortEvt and cShortOk) ? "PASS" : longEvt or shortEvt ? "FAIL" : "EN ESPERA"
+        string cLeg = (modC_req_structure ? "E" : "-") + (modC_req_volume ? "V" : "-") + (modC_req_price_action ? "P" : "-")
+        string dTxt = not modD_enable ? "OFF" : dLongBlock and dShortBlock ? "BLOQ L+S" : dLongBlock ? "BLOQ L " + str.tostring(longBlock) : dShortBlock ? "BLOQ S " + str.tostring(shortBlock) : "LIBRE"
+        string hTxt = na(dHist) ? "H -" : dHist >= 0.0 ? "H+" : "H-"
+        string eTxt = modE_sl_mode == "atr" ? "ATR" : modE_sl_mode == "structural" ? "ESTRUCT" : "FIBO"
+        string beTxt = modE_be_mode == "none" ? "BE off" : modE_be_mode == "tp1_to_entry" ? "BE 0R" : "BE 0.2R"
+        color bgOn = color.new(color.teal, 30)
+        color bgOff = color.new(color.gray, 30)
+        color bgWarn = color.new(color.orange, 30)
+        f_cell(0, 0, "CB ModEval", color.new(color.black, 0))
+        f_cell(1, 0, posTxt, posTxt == "FLAT" ? bgOff : bgOn)
+        f_cell(0, 1, "A " + aTxt, aTxt == "OFF" or aTxt == "RANGO" or aTxt == "BLOQ" ? bgWarn : bgOn)
+        f_cell(1, 1, adxTxt + " " + diTxt, bgOff)
+        f_cell(0, 2, "B " + bTxt, modB_enable ? bgOn : bgOff)
+        f_cell(1, 2, pendTxt, pendLong or pendShort ? bgOn : bgOff)
+        f_cell(0, 3, "C " + cTxt, cTxt == "PASS" ? bgOn : cTxt == "FAIL" ? bgWarn : bgOff)
+        f_cell(1, 3, cLeg, bgOff)
+        f_cell(0, 4, "D " + dTxt, not modD_enable ? bgOff : dTxt == "LIBRE" ? bgOn : bgWarn)
+        f_cell(1, 4, hTxt, bgOff)
+        f_cell(0, 5, "E " + eTxt, bgOn)
+        f_cell(1, 5, beTxt + (modE_anchor_signal_close ? " ANCLA" : " FILL"), bgOff)

@@ -45,7 +45,7 @@ f_safe_div(_n, _d) => na(_d) or _d == 0 ? 0.0 : _n / _d
 // ============================================================================
 i_mode   = input.string('Auto', 'Modo', options=['Auto','Swing','Day'], group='1. Modo')
 i_use_date   = input.bool(false, 'Filtrar fecha inicio', group='1. Modo')
-i_start_date = input.time(timestamp('2016-12-01T00:00:00Z'), 'Fecha inicio', group='1. Modo')
+i_start_date = input.time(timestamp('01 Dec 2016 00:00 +0000'), 'Fecha inicio', group='1. Modo')
 tf_sec   = timeframe.in_seconds(timeframe.period)
 isDay    = i_mode == 'Day' or (i_mode == 'Auto' and tf_sec <= 3600)
 isSwing  = not isDay

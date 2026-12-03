@@ -44,7 +44,7 @@ f_safe_div(_n, _d) => na(_d) or _d == 0 ? 0.0 : _n / _d
 // 1. MODO
 // ============================================================================
 i_mode   = input.string('Auto', 'Modo', options=['Auto','Swing','Day'], group='1. Modo')
-i_use_date   = input.bool(false, 'Filtrar fecha inicio', group='1. Modo')
+i_use_date   = input.bool(true, 'Filtrar fecha inicio', group='1. Modo')
 i_start_date = input.time(timestamp('01 Dec 2016 00:00 +0000'), 'Fecha inicio', group='1. Modo')
 tf_sec   = timeframe.in_seconds(timeframe.period)
 isDay    = i_mode == 'Day' or (i_mode == 'Auto' and tf_sec <= 3600)
@@ -219,6 +219,7 @@ i_be_r        = input.float(0.2,'Breakeven a +R', step=0.05, group='7. Riesgo') 
 i_chand_lb    = input.int(22,'Chandelier lookback', minval=5, group='7. Riesgo')           // [v14]
 i_tp1_pct     = input.int(40,'TP1 % cierre', minval=1, maxval=99, group='7. Riesgo')       // [v14]
 i_tp2_pct     = input.int(30,'TP2 % cierre', minval=1, maxval=99, group='7. Riesgo')       // [v14]
+int eff_tp2_pct = math.min(i_tp2_pct, math.max(1, 99 - i_tp1_pct))
 i_lev         = input.float(1.0,'Apalancamiento', minval=1, step=1, group='7. Riesgo')
 i_expo        = input.float(25,'Exposicion max %', step=1, group='7. Riesgo')
 
@@ -329,13 +330,13 @@ def_short = inShort and not tp1_active and close > ema20 and macdH > macdH[1] an
 
 if inLong
     strategy.exit('TP1','L', qty_percent=i_tp1_pct, limit=tp1_px, stop=stop_long)
-    strategy.exit('TP2','L', qty_percent=i_tp2_pct, limit=tp2_px, stop=stop_long)
+    strategy.exit('TP2','L', qty_percent=eff_tp2_pct, limit=tp2_px, stop=stop_long)
     strategy.exit('TP3','L', limit=tp3_px, stop=stop_long)
     if def_long
         strategy.close('L', comment='DEF', alert_message='{"action":"close","ticker":"'+syminfo.ticker+'","reason":"momentum_lost"}')
 if inShort
     strategy.exit('TP1','S', qty_percent=i_tp1_pct, limit=tp1_px, stop=stop_short)
-    strategy.exit('TP2','S', qty_percent=i_tp2_pct, limit=tp2_px, stop=stop_short)
+    strategy.exit('TP2','S', qty_percent=eff_tp2_pct, limit=tp2_px, stop=stop_short)
     strategy.exit('TP3','S', limit=tp3_px, stop=stop_short)
     if def_short
         strategy.close('S', comment='DEF', alert_message='{"action":"close","ticker":"'+syminfo.ticker+'","reason":"momentum_lost"}')
@@ -354,6 +355,7 @@ if strategy.position_size == 0
 i_show_levels    = input.bool(true,'Mostrar SL/TP', group='8. Visual')
 i_show_trade_viz = input.bool(true, 'Mostrar entradas graficas y % ganancia', group='8. Visual')
 i_trades_keep    = input.int(25, 'Trades graficos recientes', minval=1, maxval=100, group='8. Visual')
+i_viz_tp_box     = input.string('TP2', 'Techo caja beneficio', options=['TP1','TP2','TP3'], group='8. Visual')
 var line lSL=na
 var line lT1=na
 var line lT2=na
@@ -364,14 +366,15 @@ f_del() =>
     line.delete(lT2)
     line.delete(lT3)
 
-if barstate.islast and i_show_levels and strategy.position_size != 0
+bool show_live = barstate.islastconfirmedhistory or barstate.islast
+if show_live and i_show_levels and strategy.position_size != 0
     f_del()
     sl_now = entry_dir==1 ? stop_long : stop_short
     lSL := line.new(bar_index, sl_now, bar_index+1, sl_now, color=color.red, width=2, extend=extend.right)
     lT1 := line.new(bar_index, tp1_px, bar_index+1, tp1_px, color=color.teal, style=line.style_dotted, extend=extend.right)
     lT2 := line.new(bar_index, tp2_px, bar_index+1, tp2_px, color=color.teal, style=line.style_dotted, extend=extend.right)
     lT3 := line.new(bar_index, tp3_px, bar_index+1, tp3_px, color=color.green, style=line.style_dotted, extend=extend.right)
-if barstate.islast and strategy.position_size == 0
+if show_live and strategy.position_size == 0
     f_del()
 
 // Cajas de riesgo/beneficio y % de la operación. Solo dibujo: no crea ni modifica órdenes.
@@ -393,6 +396,7 @@ var float trade_entry_px = na
 var float trade_risk_unit = na
 var float trade_init_sl = na
 var float trade_init_tp3 = na
+var float trade_risk_usd = na
 var box   cur_risk_box = na
 var box   cur_rew_box = na
 var line  cur_entry_ln = na
@@ -406,16 +410,20 @@ if opened_now
     trade_dir_prev := strategy.position_size > 0 ? 1 : -1
     trade_entry_px := strategy.position_avg_price
     trade_risk_unit := strategy.position_size > 0 ? dist_long : dist_short
+    float _pv = syminfo.pointvalue > 0 ? syminfo.pointvalue : 1.0
+    trade_risk_usd := math.abs(strategy.position_size) * trade_risk_unit * _pv
     trade_init_sl := trade_dir_prev == 1 ? trade_entry_px - trade_risk_unit : trade_entry_px + trade_risk_unit
     trade_init_tp3 := trade_dir_prev == 1 ? trade_entry_px + eff_tp3 * trade_risk_unit : trade_entry_px - eff_tp3 * trade_risk_unit
+    float _viz_tp_mult = i_viz_tp_box == 'TP1' ? eff_tp1 : i_viz_tp_box == 'TP2' ? eff_tp2 : eff_tp3
+    float trade_init_tp_box = trade_dir_prev == 1 ? trade_entry_px + _viz_tp_mult * trade_risk_unit : trade_entry_px - _viz_tp_mult * trade_risk_unit
     if i_show_trade_viz and not na(trade_entry_px)
         if not na(trade_init_sl) and trade_init_sl != trade_entry_px
             cur_risk_box := box.new(bar_index, math.max(trade_entry_px, trade_init_sl), bar_index, math.min(trade_entry_px, trade_init_sl), border_color=color.new(color.red, 45), bgcolor=color.new(color.red, 86))
             array.push(trRiskB, cur_risk_box)
             if array.size(trRiskB) > i_trades_keep
                 box.delete(array.shift(trRiskB))
-        if not na(trade_init_tp3) and trade_init_tp3 != trade_entry_px
-            cur_rew_box := box.new(bar_index, math.max(trade_entry_px, trade_init_tp3), bar_index, math.min(trade_entry_px, trade_init_tp3), border_color=color.new(color.green, 45), bgcolor=color.new(color.green, 88))
+        if not na(trade_init_tp_box) and trade_init_tp_box != trade_entry_px
+            cur_rew_box := box.new(bar_index, math.max(trade_entry_px, trade_init_tp_box), bar_index, math.min(trade_entry_px, trade_init_tp_box), border_color=color.new(color.green, 45), bgcolor=color.new(color.green, 88))
             array.push(trRewB, cur_rew_box)
             if array.size(trRewB) > i_trades_keep
                 box.delete(array.shift(trRewB))
@@ -426,7 +434,7 @@ if opened_now
         float sl_pct = trade_dir_prev * f_safe_div(trade_init_sl - trade_entry_px, trade_entry_px) * 100.0
         float tp_pct = trade_dir_prev * f_safe_div(trade_init_tp3 - trade_entry_px, trade_entry_px) * 100.0
         string ent_txt = (trade_dir_prev == 1 ? 'LONG' : 'SHORT') + '\nSL ' + f_pct1(sl_pct) + '% | TP3 ' + f_pct1(tp_pct) + '%'
-        label ent_lb = label.new(bar_index, trade_entry_px, ent_txt, style=label.style_label_left, color=color.new(color.blue, 25), textcolor=color.white, size=size.small)
+        label ent_lb = label.new(bar_index, trade_entry_px, ent_txt, style=label.style_label_right, color=color.new(color.blue, 25), textcolor=color.white, size=size.small)
         array.push(trLblA, ent_lb)
         if array.size(trLblA) > i_trades_keep * 2
             label.delete(array.shift(trLblA))
@@ -455,7 +463,8 @@ if closed_now
         float avg_exit_px = sum_qty > 0.0 ? f_safe_div(sum_val, sum_qty) : close
         float px_pct = trade_dir_prev * f_safe_div(avg_exit_px - trade_entry_px, trade_entry_px) * 100.0
         float acct_pct = f_safe_div(net_usd, trade_init_eq) * 100.0
-        float r_mult = f_safe_div(net_usd, trade_init_eq * eff_risk / 100.0)
+        float _r_denom = not na(trade_risk_usd) and trade_risk_usd > 0.0 ? trade_risk_usd : (trade_init_eq * eff_risk / 100.0)
+        float r_mult = f_safe_div(net_usd, _r_denom)
         if not na(cur_risk_box)
             box.set_right(cur_risk_box, bar_index)
         if not na(cur_rew_box)
@@ -539,11 +548,14 @@ f_sessionbox(_active, _show, _col, _name, _keep) =>
         box.set_top(bx, hi)
         box.set_bottom(bx, lo)
         box.set_right(bx, bar_index)
-        _r = str.tostring(hi - lo, format.mintick)
-        _a = str.tostring(sm / ct, format.mintick)
-        _t = _name + ' R:' + _r
+    bool session_closed = not _active and was
+    if _show and not na(lb) and (barstate.islastconfirmedhistory or barstate.islast or session_closed)
+        string _r = str.tostring(hi - lo, format.mintick)
+        string _a = str.tostring(sm / ct, format.mintick)
+        string _t = _name + ' R:' + _r
         _t := _t + ' Avg:' + _a
-        label.set_xy(lb, int((sb + bar_index) / 2), lo)
+        int _end = session_closed ? bar_index - 1 : bar_index
+        label.set_xy(lb, int((sb + _end) / 2), lo)
         label.set_text(lb, _t)
     was := _active
 
@@ -561,27 +573,27 @@ bgcolor(i_show_reg_bg ? bg_regime : na)
 // PANEL DE ESTADO
 // ============================================================================
 var table p = table.new(position.top_right, 2, 5, border_width=1)
-if barstate.islast
+if show_live
     table.cell(p,0,0,'CB v14.0', text_color=color.white, bgcolor=color.new(color.blue,0))
     table.cell(p,1,0,i_asset+' '+modeStr, text_color=color.white, bgcolor=color.new(color.blue,0))
-    table.cell(p,0,1,'Score L/S')
-    table.cell(p,1,1,str.tostring(score_long)+'/'+str.tostring(score_short))
-    table.cell(p,0,2,'Regimen')
-    table.cell(p,1,2, regime_ok?'TENDENCIA':'RANGO', bgcolor=regime_ok?color.new(color.green,70):color.new(color.gray,70))
-    table.cell(p,0,3,'Dir')
-    table.cell(p,1,3,eff_dir)
-    table.cell(p,0,4,'Min/ADX')
-    table.cell(p,1,4,str.tostring(eff_minsc)+'/'+str.tostring(eff_adx))
+    table.cell(p,0,1,'Score L/S', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(p,1,1,str.tostring(score_long)+'/'+str.tostring(score_short), text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(p,0,2,'Regimen', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(p,1,2, regime_ok?'TENDENCIA':'RANGO', text_color=color.white, bgcolor=regime_ok?color.new(color.green,70):color.new(color.gray,70))
+    table.cell(p,0,3,'Dir', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(p,1,3,eff_dir, text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(p,0,4,'Min/ADX', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(p,1,4,str.tostring(eff_minsc)+'/'+str.tostring(eff_adx), text_color=color.white, bgcolor=color.new(color.black,20))
 
-// [v14] PANEL DE MÉTRICAS EN VIVO (top-left)
+// [v14] PANEL DE MÉTRICAS EN VIVO (bottom-left)
 var float peak_eq = na
 peak_eq := na(peak_eq) ? strategy.equity : math.max(peak_eq, strategy.equity)
 dd_now  = f_safe_div(peak_eq - strategy.equity, peak_eq) * 100.0
 var float max_dd_pct = 0.0
 max_dd_pct := math.max(max_dd_pct, dd_now)
 
-var table m = table.new(position.top_left, 2, 7, border_width=1)
-if barstate.islast
+var table m = table.new(position.bottom_left, 2, 7, border_width=1)
+if show_live
     _tot  = strategy.closedtrades
     _pf   = f_safe_div(strategy.grossprofit, strategy.grossloss)
     _wr   = _tot > 0 ? strategy.wintrades / _tot * 100.0 : 0.0
@@ -590,31 +602,36 @@ if barstate.islast
     c_wr  = _wr >= 55  ? color.new(color.green,60) : _wr >= 45  ? color.new(color.orange,60) : color.new(color.red,60)
     table.cell(m,0,0,'MÉTRICAS', text_color=color.white, bgcolor=color.new(color.purple,0))
     table.cell(m,1,0,'v14.0', text_color=color.white, bgcolor=color.new(color.purple,0))
-    table.cell(m,0,1,'Trades')
-    table.cell(m,1,1,str.tostring(_tot))
-    table.cell(m,0,2,'Win %')
-    table.cell(m,1,2,str.tostring(_wr, '#.0')+'%', bgcolor=c_wr)
-    table.cell(m,0,3,'Profit Factor')
-    table.cell(m,1,3,str.tostring(_pf, '#.00'), bgcolor=c_pf)
-    table.cell(m,0,4,'Net / MaxDD')
-    table.cell(m,1,4,str.tostring(_np,'#.0')+'% / '+str.tostring(max_dd_pct,'#.0')+'%')
-    table.cell(m,0,5,'Racha pérd.')
-    table.cell(m,1,5,str.tostring(consec_losses)+(risk_block?' 🛑':''))
-    table.cell(m,0,6,'Abierta')
+    table.cell(m,0,1,'Trades', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(m,1,1,str.tostring(_tot), text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(m,0,2,'Win %', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(m,1,2,str.tostring(_wr, '#.0')+'%', text_color=color.white, bgcolor=c_wr)
+    table.cell(m,0,3,'Profit Factor', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(m,1,3,str.tostring(_pf, '#.00'), text_color=color.white, bgcolor=c_pf)
+    table.cell(m,0,4,'Net / MaxDD', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(m,1,4,str.tostring(_np,'#.0')+'% / '+str.tostring(max_dd_pct,'#.0')+'%', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(m,0,5,'Racha pérd.', text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(m,1,5,str.tostring(consec_losses)+(risk_block?' 🛑':''), text_color=color.white, bgcolor=color.new(color.black,20))
+    table.cell(m,0,6,'Abierta', text_color=color.white, bgcolor=color.new(color.black,20))
     if strategy.position_size != 0
         int dir_live = strategy.position_size > 0 ? 1 : -1
         float ep_live = na(trade_entry_px) ? strategy.position_avg_price : trade_entry_px
         float eq_live = not na(trade_init_eq) and trade_init_eq != 0.0 ? trade_init_eq : strategy.equity - strategy.openprofit
         float px_live = dir_live * f_safe_div(close - ep_live, ep_live) * 100.0
-        float ac_live = f_safe_div(strategy.openprofit, eq_live) * 100.0
+        float realized_open = 0.0
+        int live_to = strategy.closedtrades - 1
+        if live_to >= trade_closed_start
+            for op_i = trade_closed_start to live_to
+                realized_open += strategy.closedtrades.profit(op_i)
+        float ac_live = f_safe_div(realized_open + strategy.openprofit, eq_live) * 100.0
         color c_op = ac_live >= 0.0 ? color.new(color.green,60) : color.new(color.red,60)
-        table.cell(m,1,6, f_pct1(px_live) + '% px / ' + f_pct2(ac_live) + '% cta', bgcolor=c_op)
+        table.cell(m,1,6, f_pct1(px_live) + '% px / ' + f_pct2(ac_live) + '% cta', text_color=color.white, bgcolor=c_op)
     else
-        table.cell(m,1,6,'-')
+        table.cell(m,1,6,'-', text_color=color.white, bgcolor=color.new(color.black,20))
 
 // Reloj de sesiones
 var table st = table.new(position.bottom_right, 3, 4, border_width=1)
-if i_show_clock and barstate.islast
+if i_show_clock and show_live
     tk_time = str.format_time(timenow, 'HH:mm', 'Asia/Tokyo')
     ln_time = str.format_time(timenow, 'HH:mm', 'Europe/London')
     ny_time = str.format_time(timenow, 'HH:mm', 'America/New_York')

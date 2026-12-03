@@ -30,6 +30,21 @@ async function test(name,f){try{await f();results.push({name,status:'PASS'})}cat
   const futures=qty(10000,1,25,5,100,10,{convert_to_symbol:v=>v},{pointvalue:5,mincontract:1},Math,(n,d)=>d?n/d:0);assert.equal(futures,2);
  });
  await test('Pine revisión estática: geometría congelada, HTF, contratos y parciales',()=>{assert(pine.includes('lookahead=barmerge.lookahead_on'));assert(pine.includes('timeframe.in_seconds(eff_htf) <= tf_sec'));assert(pine.includes('strategy.convert_to_symbol(cash)'));assert(!pine.includes('cash * i_lev'));assert(pine.includes('i_tp1_pct + i_tp2_pct >= 100'));assert(pine.includes('qty=q1'));assert(pine.includes('processed_closed'));assert(pine.includes('math.max(active_stop, candidate)'));assert(pine.includes('sm := 0.0'));assert(pine.includes("_a=='ORO'?(_d?5:6)"));assert(!pine.includes('v14.0'));});
+ const v14=fs.readFileSync(path.join(__dirname,'../cb-swing-pro-v14.pine'),'utf8');
+ await test('v14 tablas usan la última barra confirmada',()=>{
+  assert(v14.includes('bool show_live = barstate.islastconfirmedhistory or barstate.islast'));
+  assert(v14.includes('if show_live and i_show_levels and strategy.position_size != 0'));
+  assert(v14.includes('if show_live and strategy.position_size == 0'));
+  assert(v14.includes("if show_live\n    table.cell(p,0,0,'CB v14.0'"));
+  assert(v14.includes('if show_live\n    _tot'));
+  assert(v14.includes('if i_show_clock and show_live'));
+  const sess=v14.match(/f_sessionbox\(_active, _show, _col, _name, _keep\) =>[\s\S]*?\n    was := _active/);
+  assert(sess);
+  assert(sess[0].includes('barstate.islastconfirmedhistory or barstate.islast or session_closed'));
+  assert(!sess[0].includes('show_live'));
+  assert(!v14.includes('if barstate.islast'));
+  assert(!v14.includes('calc_on_every_tick'));
+ });
  console.log(JSON.stringify(results,null,2));
  if(process.argv.includes('--record'))fs.writeFileSync(path.join(__dirname,'../docs/audits/2026-10-02/regression-results.json'),JSON.stringify(results,null,2)+'\n');
 })();

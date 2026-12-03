@@ -44,6 +44,8 @@ f_safe_div(_n, _d) => na(_d) or _d == 0 ? 0.0 : _n / _d
 // 1. MODO
 // ============================================================================
 i_mode   = input.string('Auto', 'Modo', options=['Auto','Swing','Day'], group='1. Modo')
+i_use_date   = input.bool(false, 'Filtrar fecha inicio', group='1. Modo')
+i_start_date = input.time(timestamp('2016-12-01T00:00:00Z'), 'Fecha inicio', group='1. Modo')
 tf_sec   = timeframe.in_seconds(timeframe.period)
 isDay    = i_mode == 'Day' or (i_mode == 'Auto' and tf_sec <= 3600)
 isSwing  = not isDay
@@ -257,8 +259,9 @@ dist_short   = math.max(atr*i_min_sl_atr, math.min(atr*i_max_sl_atr, sl_short_ra
 equity = strategy.equity
 f_qty(_dist) =>
     cash = equity * eff_risk / 100.0
-    qr   = f_safe_div(cash * i_lev, _dist)
-    cap  = f_safe_div(equity * i_expo/100.0 * i_lev, close)
+    pv   = syminfo.pointvalue > 0 ? syminfo.pointvalue : 1.0
+    qr   = f_safe_div(cash * i_lev, _dist * pv)
+    cap  = f_safe_div(equity * i_expo/100.0 * i_lev, close * pv)
     math.max(0.0, math.min(qr, cap))
 qty_long  = f_qty(dist_long)
 qty_short = f_qty(dist_short)
@@ -266,7 +269,8 @@ qty_short = f_qty(dist_short)
 // ============================================================================
 // ENTRADAS
 // ============================================================================
-base_ok   = barstate.isconfirmed and regime_ok and session_ok and cooldown_ok and not risk_block and strategy.position_size == 0
+date_ok   = (not i_use_date) or time >= i_start_date
+base_ok   = barstate.isconfirmed and regime_ok and session_ok and cooldown_ok and not risk_block and strategy.position_size == 0 and date_ok
 short_req = oro_short_strict ? eff_minsc + 2 : eff_minsc
 
 enter_long  = base_ok and allow_long  and trend_long  and macro_long  and htf_ok_long  and trig_long  and sw_conf_long  and score_long  >= eff_minsc  and dist_long  > 0 and qty_long  > 0
@@ -275,8 +279,8 @@ enter_short = base_ok and allow_short and trend_short and macro_short and htf_ok
 // [v14] Payload JSON para bots (entrada lleva SL + TP1/2/3 → el bot arma el bracket)
 sl_long_now  = close - dist_long
 sl_short_now = close + dist_short
-msg_long  = '{"action":"buy","ticker":"'  + syminfo.ticker + '","qty":' + str.tostring(qty_long, '#.########')  + ',"entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(sl_long_now, format.mintick)  + ',"tp1":' + str.tostring(close + eff_tp1*dist_long, format.mintick) + ',"tp2":' + str.tostring(close + eff_tp2*dist_long, format.mintick) + ',"tp3":' + str.tostring(close + eff_tp3*dist_long, format.mintick) + '}'
-msg_short = '{"action":"sell","ticker":"' + syminfo.ticker + '","qty":' + str.tostring(qty_short, '#.########') + ',"entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(sl_short_now, format.mintick) + ',"tp1":' + str.tostring(close - eff_tp1*dist_short, format.mintick) + ',"tp2":' + str.tostring(close - eff_tp2*dist_short, format.mintick) + ',"tp3":' + str.tostring(close - eff_tp3*dist_short, format.mintick) + '}'
+msg_long  = enter_long  ? '{"action":"buy","ticker":"'  + syminfo.ticker + '","qty":' + str.tostring(qty_long, '#.########')  + ',"entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(sl_long_now, format.mintick)  + ',"tp1":' + str.tostring(close + eff_tp1*dist_long, format.mintick) + ',"tp2":' + str.tostring(close + eff_tp2*dist_long, format.mintick) + ',"tp3":' + str.tostring(close + eff_tp3*dist_long, format.mintick) + '}' : ''
+msg_short = enter_short ? '{"action":"sell","ticker":"' + syminfo.ticker + '","qty":' + str.tostring(qty_short, '#.########') + ',"entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(sl_short_now, format.mintick) + ',"tp1":' + str.tostring(close - eff_tp1*dist_short, format.mintick) + ',"tp2":' + str.tostring(close - eff_tp2*dist_short, format.mintick) + ',"tp3":' + str.tostring(close - eff_tp3*dist_short, format.mintick) + '}' : ''
 
 if enter_long
     strategy.entry('L', strategy.long, qty=qty_long, alert_message=msg_long)
@@ -358,14 +362,14 @@ f_del() =>
     line.delete(lT2)
     line.delete(lT3)
 
-if i_show_levels and strategy.position_size != 0
+if barstate.islast and i_show_levels and strategy.position_size != 0
     f_del()
     sl_now = entry_dir==1 ? stop_long : stop_short
     lSL := line.new(bar_index, sl_now, bar_index+1, sl_now, color=color.red, width=2, extend=extend.right)
     lT1 := line.new(bar_index, tp1_px, bar_index+1, tp1_px, color=color.teal, style=line.style_dotted, extend=extend.right)
     lT2 := line.new(bar_index, tp2_px, bar_index+1, tp2_px, color=color.teal, style=line.style_dotted, extend=extend.right)
     lT3 := line.new(bar_index, tp3_px, bar_index+1, tp3_px, color=color.green, style=line.style_dotted, extend=extend.right)
-if strategy.position_size == 0
+if barstate.islast and strategy.position_size == 0
     f_del()
 
 plotshape(enter_long,  title='EntL', style=shape.labelup,   location=location.belowbar, color=color.new(color.green,0), size=size.tiny)
@@ -445,9 +449,9 @@ f_sessionbox(_active, _show, _col, _name, _keep) =>
 col_tk = color.rgb(233, 30, 99)
 col_ln = color.rgb(0, 90, 200)
 col_ny = color.rgb(200, 30, 45)
-f_sessionbox(tk_on, i_show_sessions, col_tk, 'Tokio', i_sess_keep)
-f_sessionbox(ln_on, i_show_sessions, col_ln, 'Londres', i_sess_keep)
-f_sessionbox(ny_on, i_show_sessions, col_ny, 'NuevaYork', i_sess_keep)
+f_sessionbox(tk_on, i_show_sessions and timeframe.isintraday, col_tk, 'Tokio', i_sess_keep)
+f_sessionbox(ln_on, i_show_sessions and timeframe.isintraday, col_ln, 'Londres', i_sess_keep)
+f_sessionbox(ny_on, i_show_sessions and timeframe.isintraday, col_ny, 'NuevaYork', i_sess_keep)
 
 bg_regime = regime_ok and macro_long ? color.new(color.green,92) : regime_ok and macro_short ? color.new(color.red,92) : na
 bgcolor(i_show_reg_bg ? bg_regime : na)
@@ -498,11 +502,11 @@ if barstate.islast
     table.cell(m,1,5,str.tostring(consec_losses)+(risk_block?' 🛑':''))
 
 // Reloj de sesiones
-tk_time = str.format_time(timenow, 'HH:mm', 'Asia/Tokyo')
-ln_time = str.format_time(timenow, 'HH:mm', 'Europe/London')
-ny_time = str.format_time(timenow, 'HH:mm', 'America/New_York')
 var table st = table.new(position.bottom_right, 3, 4, border_width=1)
 if i_show_clock and barstate.islast
+    tk_time = str.format_time(timenow, 'HH:mm', 'Asia/Tokyo')
+    ln_time = str.format_time(timenow, 'HH:mm', 'Europe/London')
+    ny_time = str.format_time(timenow, 'HH:mm', 'America/New_York')
     table.cell(st,0,0,'Sesion', text_color=color.white, bgcolor=color.new(color.gray,20))
     table.cell(st,1,0,'Hora', text_color=color.white, bgcolor=color.new(color.gray,20))
     table.cell(st,2,0,'Estado', text_color=color.white, bgcolor=color.new(color.gray,20))

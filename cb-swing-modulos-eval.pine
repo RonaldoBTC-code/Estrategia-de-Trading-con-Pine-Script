@@ -416,17 +416,17 @@ if (inLong or inShort) and tp1Done and not beMoved and modE_be_mode != "none" an
         trSl := bePx
     beMoved := true
 
-// El stop viaja en la salida del resto para cubrir la posicion completa desde la evaluacion de entrada.
-// TP1 solo tiene limite; no comparte el stop, asi no deja una parte sin proteccion ni la cierra dos veces.
+// En Pine cada strategy.exit cubre su propia fraccion de la posicion.
+// TP1 y TP2 llevan stop=trSl: si el precio toca el SL antes de TP1, ambas fracciones cierran.
 bool protectLong = (sigLong or inLong) and trDir == 1 and not na(trSl) and not na(trTp1) and not na(trTp2)
 bool protectShort = (sigShort or inShort) and trDir == -1 and not na(trSl) and not na(trTp1) and not na(trTp2)
 if protectLong
     if not tp1Done
-        strategy.exit("L-TP1", from_entry="L", qty_percent=modE_tp1_qty_pct, limit=trTp1, comment="TP1")
+        strategy.exit("L-TP1", from_entry="L", qty_percent=modE_tp1_qty_pct, limit=trTp1, stop=trSl, comment="TP1")
     strategy.exit("L-TP2", from_entry="L", limit=trTp2, stop=trSl, comment="TP2")
 if protectShort
     if not tp1Done
-        strategy.exit("S-TP1", from_entry="S", qty_percent=modE_tp1_qty_pct, limit=trTp1, comment="TP1")
+        strategy.exit("S-TP1", from_entry="S", qty_percent=modE_tp1_qty_pct, limit=trTp1, stop=trSl, comment="TP1")
     strategy.exit("S-TP2", from_entry="S", limit=trTp2, stop=trSl, comment="TP2")
 
 if strategy.position_size == 0 and strategy.opentrades == 0 and not sigLong and not sigShort

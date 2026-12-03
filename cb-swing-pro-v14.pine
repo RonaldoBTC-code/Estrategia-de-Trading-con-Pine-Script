@@ -34,7 +34,7 @@ strategy(
      max_bars_back         = 1000,
      max_boxes_count       = 500,
      max_labels_count      = 500,
-     max_lines_count       = 100,
+     max_lines_count       = 500,
      process_orders_on_close = true,
      calc_on_order_fills   = false)
 
@@ -44,6 +44,8 @@ f_safe_div(_n, _d) => na(_d) or _d == 0 ? 0.0 : _n / _d
 // 1. MODO
 // ============================================================================
 i_mode   = input.string('Auto', 'Modo', options=['Auto','Swing','Day'], group='1. Modo')
+i_use_date   = input.bool(false, 'Filtrar fecha inicio', group='1. Modo')
+i_start_date = input.time(timestamp('01 Dec 2016 00:00 +0000'), 'Fecha inicio', group='1. Modo')
 tf_sec   = timeframe.in_seconds(timeframe.period)
 isDay    = i_mode == 'Day' or (i_mode == 'Auto' and tf_sec <= 3600)
 isSwing  = not isDay
@@ -257,8 +259,9 @@ dist_short   = math.max(atr*i_min_sl_atr, math.min(atr*i_max_sl_atr, sl_short_ra
 equity = strategy.equity
 f_qty(_dist) =>
     cash = equity * eff_risk / 100.0
-    qr   = f_safe_div(cash * i_lev, _dist)
-    cap  = f_safe_div(equity * i_expo/100.0 * i_lev, close)
+    pv   = syminfo.pointvalue > 0 ? syminfo.pointvalue : 1.0
+    qr   = f_safe_div(cash * i_lev, _dist * pv)
+    cap  = f_safe_div(equity * i_expo/100.0 * i_lev, close * pv)
     math.max(0.0, math.min(qr, cap))
 qty_long  = f_qty(dist_long)
 qty_short = f_qty(dist_short)
@@ -266,7 +269,8 @@ qty_short = f_qty(dist_short)
 // ============================================================================
 // ENTRADAS
 // ============================================================================
-base_ok   = barstate.isconfirmed and regime_ok and session_ok and cooldown_ok and not risk_block and strategy.position_size == 0
+date_ok   = (not i_use_date) or time >= i_start_date
+base_ok   = barstate.isconfirmed and regime_ok and session_ok and cooldown_ok and not risk_block and strategy.position_size == 0 and date_ok
 short_req = oro_short_strict ? eff_minsc + 2 : eff_minsc
 
 enter_long  = base_ok and allow_long  and trend_long  and macro_long  and htf_ok_long  and trig_long  and sw_conf_long  and score_long  >= eff_minsc  and dist_long  > 0 and qty_long  > 0
@@ -275,8 +279,8 @@ enter_short = base_ok and allow_short and trend_short and macro_short and htf_ok
 // [v14] Payload JSON para bots (entrada lleva SL + TP1/2/3 → el bot arma el bracket)
 sl_long_now  = close - dist_long
 sl_short_now = close + dist_short
-msg_long  = '{"action":"buy","ticker":"'  + syminfo.ticker + '","qty":' + str.tostring(qty_long, '#.########')  + ',"entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(sl_long_now, format.mintick)  + ',"tp1":' + str.tostring(close + eff_tp1*dist_long, format.mintick) + ',"tp2":' + str.tostring(close + eff_tp2*dist_long, format.mintick) + ',"tp3":' + str.tostring(close + eff_tp3*dist_long, format.mintick) + '}'
-msg_short = '{"action":"sell","ticker":"' + syminfo.ticker + '","qty":' + str.tostring(qty_short, '#.########') + ',"entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(sl_short_now, format.mintick) + ',"tp1":' + str.tostring(close - eff_tp1*dist_short, format.mintick) + ',"tp2":' + str.tostring(close - eff_tp2*dist_short, format.mintick) + ',"tp3":' + str.tostring(close - eff_tp3*dist_short, format.mintick) + '}'
+msg_long  = enter_long  ? '{"action":"buy","ticker":"'  + syminfo.ticker + '","qty":' + str.tostring(qty_long, '#.########')  + ',"entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(sl_long_now, format.mintick)  + ',"tp1":' + str.tostring(close + eff_tp1*dist_long, format.mintick) + ',"tp2":' + str.tostring(close + eff_tp2*dist_long, format.mintick) + ',"tp3":' + str.tostring(close + eff_tp3*dist_long, format.mintick) + '}' : ''
+msg_short = enter_short ? '{"action":"sell","ticker":"' + syminfo.ticker + '","qty":' + str.tostring(qty_short, '#.########') + ',"entry":' + str.tostring(close, format.mintick) + ',"sl":' + str.tostring(sl_short_now, format.mintick) + ',"tp1":' + str.tostring(close - eff_tp1*dist_short, format.mintick) + ',"tp2":' + str.tostring(close - eff_tp2*dist_short, format.mintick) + ',"tp3":' + str.tostring(close - eff_tp3*dist_short, format.mintick) + '}' : ''
 
 if enter_long
     strategy.entry('L', strategy.long, qty=qty_long, alert_message=msg_long)
@@ -347,7 +351,9 @@ if strategy.position_size == 0
 // ============================================================================
 // 8. VISUAL — SL / TP
 // ============================================================================
-i_show_levels = input.bool(true,'Mostrar SL/TP', group='8. Visual')
+i_show_levels    = input.bool(true,'Mostrar SL/TP', group='8. Visual')
+i_show_trade_viz = input.bool(true, 'Mostrar entradas graficas y % ganancia', group='8. Visual')
+i_trades_keep    = input.int(25, 'Trades graficos recientes', minval=1, maxval=100, group='8. Visual')
 var line lSL=na
 var line lT1=na
 var line lT2=na
@@ -358,15 +364,114 @@ f_del() =>
     line.delete(lT2)
     line.delete(lT3)
 
-if i_show_levels and strategy.position_size != 0
+if barstate.islast and i_show_levels and strategy.position_size != 0
     f_del()
     sl_now = entry_dir==1 ? stop_long : stop_short
     lSL := line.new(bar_index, sl_now, bar_index+1, sl_now, color=color.red, width=2, extend=extend.right)
     lT1 := line.new(bar_index, tp1_px, bar_index+1, tp1_px, color=color.teal, style=line.style_dotted, extend=extend.right)
     lT2 := line.new(bar_index, tp2_px, bar_index+1, tp2_px, color=color.teal, style=line.style_dotted, extend=extend.right)
     lT3 := line.new(bar_index, tp3_px, bar_index+1, tp3_px, color=color.green, style=line.style_dotted, extend=extend.right)
-if strategy.position_size == 0
+if barstate.islast and strategy.position_size == 0
     f_del()
+
+// Cajas de riesgo/beneficio y % de la operación. Solo dibujo: no crea ni modifica órdenes.
+// str.tostring queda en estas dos funciones y solo se llama al abrir, al cerrar o en barstate.islast.
+f_pct1(float _v) =>
+    (_v > 0.0 ? '+' : '') + str.tostring(_v, '#.0')
+
+f_pct2(float _v) =>
+    (_v > 0.0 ? '+' : '') + str.tostring(_v, '#.00')
+
+var box[]   trRiskB = array.new<box>()
+var box[]   trRewB  = array.new<box>()
+var line[]  trEntL  = array.new<line>()
+var label[] trLblA  = array.new<label>()
+var float trade_init_eq = na
+var int   trade_closed_start = 0
+var int   trade_dir_prev = 0
+var float trade_entry_px = na
+var float trade_risk_unit = na
+var float trade_init_sl = na
+var float trade_init_tp3 = na
+var box   cur_risk_box = na
+var box   cur_rew_box = na
+var line  cur_entry_ln = na
+
+opened_now = strategy.position_size != 0 and strategy.position_size[1] == 0
+closed_now = strategy.position_size == 0 and strategy.position_size[1] != 0
+
+if opened_now
+    trade_init_eq := strategy.equity
+    trade_closed_start := strategy.closedtrades
+    trade_dir_prev := strategy.position_size > 0 ? 1 : -1
+    trade_entry_px := strategy.position_avg_price
+    trade_risk_unit := strategy.position_size > 0 ? dist_long : dist_short
+    trade_init_sl := trade_dir_prev == 1 ? trade_entry_px - trade_risk_unit : trade_entry_px + trade_risk_unit
+    trade_init_tp3 := trade_dir_prev == 1 ? trade_entry_px + eff_tp3 * trade_risk_unit : trade_entry_px - eff_tp3 * trade_risk_unit
+    if i_show_trade_viz and not na(trade_entry_px)
+        if not na(trade_init_sl) and trade_init_sl != trade_entry_px
+            cur_risk_box := box.new(bar_index, math.max(trade_entry_px, trade_init_sl), bar_index, math.min(trade_entry_px, trade_init_sl), border_color=color.new(color.red, 45), bgcolor=color.new(color.red, 86))
+            array.push(trRiskB, cur_risk_box)
+            if array.size(trRiskB) > i_trades_keep
+                box.delete(array.shift(trRiskB))
+        if not na(trade_init_tp3) and trade_init_tp3 != trade_entry_px
+            cur_rew_box := box.new(bar_index, math.max(trade_entry_px, trade_init_tp3), bar_index, math.min(trade_entry_px, trade_init_tp3), border_color=color.new(color.green, 45), bgcolor=color.new(color.green, 88))
+            array.push(trRewB, cur_rew_box)
+            if array.size(trRewB) > i_trades_keep
+                box.delete(array.shift(trRewB))
+        cur_entry_ln := line.new(bar_index, trade_entry_px, bar_index, trade_entry_px, color=color.new(color.blue, 20), style=line.style_dashed)
+        array.push(trEntL, cur_entry_ln)
+        if array.size(trEntL) > i_trades_keep
+            line.delete(array.shift(trEntL))
+        float sl_pct = trade_dir_prev * f_safe_div(trade_init_sl - trade_entry_px, trade_entry_px) * 100.0
+        float tp_pct = trade_dir_prev * f_safe_div(trade_init_tp3 - trade_entry_px, trade_entry_px) * 100.0
+        string ent_txt = (trade_dir_prev == 1 ? 'LONG' : 'SHORT') + '\nSL ' + f_pct1(sl_pct) + '% | TP3 ' + f_pct1(tp_pct) + '%'
+        label ent_lb = label.new(bar_index, trade_entry_px, ent_txt, style=label.style_label_left, color=color.new(color.blue, 25), textcolor=color.white, size=size.small)
+        array.push(trLblA, ent_lb)
+        if array.size(trLblA) > i_trades_keep * 2
+            label.delete(array.shift(trLblA))
+
+if i_show_trade_viz and strategy.position_size != 0
+    if not na(cur_risk_box)
+        box.set_right(cur_risk_box, bar_index)
+    if not na(cur_rew_box)
+        box.set_right(cur_rew_box, bar_index)
+    if not na(cur_entry_ln)
+        line.set_x2(cur_entry_ln, bar_index)
+
+float net_usd = 0.0
+float sum_qty = 0.0
+float sum_val = 0.0
+float tr_qty = 0.0
+if closed_now
+    if i_show_trade_viz and not na(trade_entry_px)
+        int tr_to = strategy.closedtrades - 1
+        if tr_to >= trade_closed_start
+            for tr_i = trade_closed_start to tr_to
+                tr_qty := math.abs(strategy.closedtrades.size(tr_i))
+                net_usd += strategy.closedtrades.profit(tr_i)
+                sum_qty += tr_qty
+                sum_val += tr_qty * strategy.closedtrades.exit_price(tr_i)
+        float avg_exit_px = sum_qty > 0.0 ? f_safe_div(sum_val, sum_qty) : close
+        float px_pct = trade_dir_prev * f_safe_div(avg_exit_px - trade_entry_px, trade_entry_px) * 100.0
+        float acct_pct = f_safe_div(net_usd, trade_init_eq) * 100.0
+        float r_mult = f_safe_div(net_usd, trade_init_eq * eff_risk / 100.0)
+        if not na(cur_risk_box)
+            box.set_right(cur_risk_box, bar_index)
+        if not na(cur_rew_box)
+            box.set_right(cur_rew_box, bar_index)
+        if not na(cur_entry_ln)
+            line.set_x2(cur_entry_ln, bar_index)
+        string ex_txt = f_pct2(px_pct) + '% px\n' + f_pct2(acct_pct) + '% cta (' + f_pct2(r_mult) + 'R)'
+        color ex_bg = net_usd >= 0.0 ? color.green : color.red
+        label ex_lb = label.new(bar_index, avg_exit_px, ex_txt, style=label.style_label_left, color=ex_bg, textcolor=color.white, size=size.small)
+        array.push(trLblA, ex_lb)
+        if array.size(trLblA) > i_trades_keep * 2
+            label.delete(array.shift(trLblA))
+    if i_show_trade_viz
+        cur_risk_box := na
+        cur_rew_box := na
+        cur_entry_ln := na
 
 plotshape(enter_long,  title='EntL', style=shape.labelup,   location=location.belowbar, color=color.new(color.green,0), size=size.tiny)
 plotshape(enter_short, title='EntS', style=shape.labeldown, location=location.abovebar, color=color.new(color.red,0),   size=size.tiny)
@@ -445,9 +550,9 @@ f_sessionbox(_active, _show, _col, _name, _keep) =>
 col_tk = color.rgb(233, 30, 99)
 col_ln = color.rgb(0, 90, 200)
 col_ny = color.rgb(200, 30, 45)
-f_sessionbox(tk_on, i_show_sessions, col_tk, 'Tokio', i_sess_keep)
-f_sessionbox(ln_on, i_show_sessions, col_ln, 'Londres', i_sess_keep)
-f_sessionbox(ny_on, i_show_sessions, col_ny, 'NuevaYork', i_sess_keep)
+f_sessionbox(tk_on, i_show_sessions and timeframe.isintraday, col_tk, 'Tokio', i_sess_keep)
+f_sessionbox(ln_on, i_show_sessions and timeframe.isintraday, col_ln, 'Londres', i_sess_keep)
+f_sessionbox(ny_on, i_show_sessions and timeframe.isintraday, col_ny, 'NuevaYork', i_sess_keep)
 
 bg_regime = regime_ok and macro_long ? color.new(color.green,92) : regime_ok and macro_short ? color.new(color.red,92) : na
 bgcolor(i_show_reg_bg ? bg_regime : na)
@@ -475,13 +580,12 @@ dd_now  = f_safe_div(peak_eq - strategy.equity, peak_eq) * 100.0
 var float max_dd_pct = 0.0
 max_dd_pct := math.max(max_dd_pct, dd_now)
 
-var table m = table.new(position.top_left, 2, 6, border_width=1)
+var table m = table.new(position.top_left, 2, 7, border_width=1)
 if barstate.islast
     _tot  = strategy.closedtrades
     _pf   = f_safe_div(strategy.grossprofit, strategy.grossloss)
     _wr   = _tot > 0 ? strategy.wintrades / _tot * 100.0 : 0.0
     _np   = f_safe_div(strategy.netprofit, strategy.initial_capital) * 100.0
-    _last = _tot > 0 ? strategy.closedtrades.profit(_tot - 1) : 0.0
     c_pf  = _pf >= 2.0 ? color.new(color.green,60) : _pf >= 1.5 ? color.new(color.orange,60) : color.new(color.red,60)
     c_wr  = _wr >= 55  ? color.new(color.green,60) : _wr >= 45  ? color.new(color.orange,60) : color.new(color.red,60)
     table.cell(m,0,0,'MÉTRICAS', text_color=color.white, bgcolor=color.new(color.purple,0))
@@ -496,13 +600,24 @@ if barstate.islast
     table.cell(m,1,4,str.tostring(_np,'#.0')+'% / '+str.tostring(max_dd_pct,'#.0')+'%')
     table.cell(m,0,5,'Racha pérd.')
     table.cell(m,1,5,str.tostring(consec_losses)+(risk_block?' 🛑':''))
+    table.cell(m,0,6,'Abierta')
+    if strategy.position_size != 0
+        int dir_live = strategy.position_size > 0 ? 1 : -1
+        float ep_live = na(trade_entry_px) ? strategy.position_avg_price : trade_entry_px
+        float eq_live = not na(trade_init_eq) and trade_init_eq != 0.0 ? trade_init_eq : strategy.equity - strategy.openprofit
+        float px_live = dir_live * f_safe_div(close - ep_live, ep_live) * 100.0
+        float ac_live = f_safe_div(strategy.openprofit, eq_live) * 100.0
+        color c_op = ac_live >= 0.0 ? color.new(color.green,60) : color.new(color.red,60)
+        table.cell(m,1,6, f_pct1(px_live) + '% px / ' + f_pct2(ac_live) + '% cta', bgcolor=c_op)
+    else
+        table.cell(m,1,6,'-')
 
 // Reloj de sesiones
-tk_time = str.format_time(timenow, 'HH:mm', 'Asia/Tokyo')
-ln_time = str.format_time(timenow, 'HH:mm', 'Europe/London')
-ny_time = str.format_time(timenow, 'HH:mm', 'America/New_York')
 var table st = table.new(position.bottom_right, 3, 4, border_width=1)
 if i_show_clock and barstate.islast
+    tk_time = str.format_time(timenow, 'HH:mm', 'Asia/Tokyo')
+    ln_time = str.format_time(timenow, 'HH:mm', 'Europe/London')
+    ny_time = str.format_time(timenow, 'HH:mm', 'America/New_York')
     table.cell(st,0,0,'Sesion', text_color=color.white, bgcolor=color.new(color.gray,20))
     table.cell(st,1,0,'Hora', text_color=color.white, bgcolor=color.new(color.gray,20))
     table.cell(st,2,0,'Estado', text_color=color.white, bgcolor=color.new(color.gray,20))
